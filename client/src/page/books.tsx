@@ -1,4 +1,5 @@
-import { useState } from "react";
+// client/src/page/books.tsx
+import { useEffect, useRef, useState } from "react";
 import { Helmet } from "react-helmet";
 import { useTranslation } from "react-i18next";
 import { Link } from "wouter";
@@ -12,13 +13,59 @@ import { siteName } from "../utils/constants";
 
 type Tab = "read" | "reading" | "want";
 
+const STORAGE_KEY = "books-page-state";
+
+function readSavedState(): { tab: Tab; scrollY: number } {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (e) {
+    console.warn("[books] failed to read saved state", e);
+  }
+  return { tab: "read", scrollY: 0 };
+}
+
+function saveScrollState(tab: Tab) {
+  try {
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ tab, scrollY: window.scrollY }));
+  } catch (e) {
+    console.warn("[books] failed to save state", e);
+  }
+}
+
 export function BooksPage() {
   const { t } = useTranslation();
   const siteConfig = useSiteConfig();
-  const [tab, setTab] = useState<Tab>("read");
+  const initialState = useRef(readSavedState()).current;
+  const [tab, setTab] = useState<Tab>(initialState.tab);
   const { data, loading } = useApiResource<BookListResponse>(() => client.books.list());
+  const restoredRef = useRef(false);
+  // 没有需要恢复的位置（比如第一次访问）就直接显示，不用等
+  const [ready, setReady] = useState(initialState.scrollY === 0);
 
-  // tab 分类：已读 / 在读 / 想读
+  useEffect(() => {
+    if (loading || !data || restoredRef.current) return;
+    restoredRef.current = true;
+
+    if (initialState.scrollY === 0) {
+      setReady(true);
+      return;
+    }
+
+    // 保险：万一因为某些原因 scrollTo 没触发，最多隐藏 500ms 就强制显示，不会卡死白屏
+    const fallback = setTimeout(() => setReady(true), 500);
+
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        window.scrollTo(0, initialState.scrollY);
+        clearTimeout(fallback);
+        setReady(true);
+      });
+    });
+
+    return () => clearTimeout(fallback);
+  }, [loading, data]);
+
   const tabs: { key: Tab; label: string; count: number }[] = [
     { key: "read", label: t("books.read"), count: data?.counts.read ?? 0 },
     { key: "reading", label: t("books.reading"), count: data?.counts.reading ?? 0 },
@@ -35,7 +82,10 @@ export function BooksPage() {
         <meta property="og:title" content={t("books.title")} />
       </Helmet>
       <Waiting for={!loading}>
-        <main className="w-full flex flex-col items-center mb-8 t-primary ani-show">
+        <main
+          className={`w-full flex flex-col items-center mb-8 t-primary ${ready ? "ani-show" : ""}`}
+          style={{ visibility: ready ? "visible" : "hidden" }}
+        >
           <div className="wauto flex flex-row gap-2 py-4">
             {tabs.map(({ key, label, count }) => (
               <button
@@ -56,7 +106,7 @@ export function BooksPage() {
 
           <div className="wauto grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-4">
             {list.map((book) => (
-              <BookCardItem key={book.id} book={book} />
+              <BookCardItem key={book.id} book={book} currentTab={tab} />
             ))}
           </div>
 
@@ -69,9 +119,13 @@ export function BooksPage() {
   );
 }
 
-function BookCardItem({ book }: { book: BookCard }) {
+function BookCardItem({ book, currentTab }: { book: BookCard; currentTab: Tab }) {
   return (
-    <Link href={`/books/${book.id}`} className="flex flex-col items-start">
+    <Link
+      href={`/books/${book.id}`}
+      onClick={() => saveScrollState(currentTab)}
+      className="flex flex-col items-start"
+    >
       <div className="relative w-full aspect-[3/4] rounded-xl overflow-hidden bg-secondary">
         <ImageWithFallback className="w-full h-full object-cover" src={book.cover} alt={book.title} />
         {book.dateLabel && (
