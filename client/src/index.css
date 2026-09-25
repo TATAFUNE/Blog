@@ -1,5 +1,6 @@
 @import "./base.css";
 @import "@rin/ui/styles.css";
+@import url("https://cdnjs.cloudflare.com/ajax/libs/lxgw-wenkai-screen-webfont/1.7.0/lxgwwenkaiscreenr.css");
 
 /* cantarell-latin-400-normal */
 @font-face {
@@ -17,7 +18,7 @@
 body {
   background: rgb(var(--rin-canvas-rgb));
   color: rgb(var(--rin-text-rgb));
-  font-family: Cantarell, "Source Han Serif CN VF", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", sans-serif !important;
+  font-family: "LXGW WenKai Screen R", "PingFang SC", "Microsoft YaHei", sans-serif !important;
 }
 
 textarea:focus {
@@ -26,7 +27,7 @@ textarea:focus {
 
 .wmde-markdown {
   background-color: rgb(var(--rin-surface-rgb));
-  font-family: Cantarell, "Source Han Serif CN VF", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", sans-serif !important;
+  font-family: "LXGW WenKai Screen R", "PingFang SC", "Microsoft YaHei", sans-serif !important;
 }
 
 .w-md-editor {
