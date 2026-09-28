@@ -1,6 +1,6 @@
 import type { Feed } from "@rin/api";
 import { Modal } from "@rin/ui";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Helmet } from "react-helmet";
 import { useTranslation } from "react-i18next";
 import Popup from "reactjs-popup";
@@ -293,7 +293,7 @@ export function FeedPage({ id, TOC, clean, hasToc }: { id: string, TOC: () => JS
                   )}
                   <div className="flex min-w-0 flex-row items-center">
                     <ImageWithFallback
-                      src={feed.user.avatar || "/avatar.png"}
+                      src={feed.user.avatar || "/avatar.jpg"}
                       alt={feed.user.username}
                       className="h-8 w-8 rounded-full"
                     />
@@ -565,7 +565,78 @@ function Comments({ id }: { id: string }) {
     </>
   );
 }
+// 根据评论者填的网站地址，生成候选 favicon 地址（按顺序依次尝试）
+function getFaviconCandidates(website?: string | null): string[] {
+  const raw = website?.trim();
+  if (!raw) return [];
+  try {
+    // 用户可能没写协议（比如 example.com），补上 https://
+    const url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return [];
+    return [
+      `${url.origin}/favicon.ico`,                                  // 1. 网站自己的 favicon，不经过第三方
+      `https://icons.duckduckgo.com/ip3/${url.hostname}.ico`,       // 2. 备用：DuckDuckGo 图标服务
+    ];
+  } catch {
+    return [];
+  }
+}
 
+function CommentAvatar({
+  avatar,
+  website,
+  name,
+}: {
+  avatar?: string | null;
+  website?: string | null;
+  name: string;
+}) {
+  const candidates = useMemo(
+    () => (avatar ? [] : getFaviconCandidates(website)),
+    [avatar, website],
+  );
+  const [index, setIndex] = useState(0);
+
+  useEffect(() => {
+    setIndex(0);
+  }, [candidates]);
+
+  // 登录用户有自己的头像，直接用
+  if (avatar) {
+    return (
+      <ImageWithFallback
+        src={avatar}
+        alt={name}
+        className="mt-4 h-8 w-8 rounded-full"
+      />
+    );
+  }
+
+  // 还有 favicon 候选没试完：继续尝试，失败就换下一个
+  if (index < candidates.length) {
+    return (
+      <img
+        key={candidates[index]}
+        src={candidates[index]}
+        alt=""
+        referrerPolicy="no-referrer"
+        loading="lazy"
+        onError={() => setIndex((i) => i + 1)}
+        className="mt-4 h-8 w-8 shrink-0 rounded-full bg-white object-cover p-0.5"
+      />
+    );
+  }
+
+  // 没填网站，或者所有 favicon 都失败：显示本地默认头像
+  // 用 ImageWithFallback，万一 /avatar.png 也不存在，也只会显示占位图标，不会破图
+  return (
+    <ImageWithFallback
+      src="/avatar.jpg"
+      alt={name}
+      className="mt-4 h-8 w-8 rounded-full"
+    />
+  );
+}
 function CommentItem({
   comment,
   onRefresh,
@@ -578,7 +649,6 @@ function CommentItem({
   const { t } = useTranslation();
   const profile = useContext(ProfileContext);
   const commenterName = comment.user?.username || comment.guestName || t("anonymous");
-  const commenterAvatar = comment.user?.avatar || "/avatar.png";
   function deleteComment() {
     showConfirm(
       t("delete.comment.title"),
@@ -599,11 +669,11 @@ function CommentItem({
   }
   return (
     <div className="flex flex-row items-start rounded-xl mt-2">
-      <ImageWithFallback
-        src={commenterAvatar}
-        alt={commenterName}
-        className="mt-4 h-8 w-8 rounded-full"
-      />
+        <CommentAvatar
+          avatar={comment.user?.avatar}
+          website={comment.guestWebsite}
+          name={commenterName}
+        />  
       <div className="flex flex-col flex-1 w-0 ml-2 bg-w rounded-xl p-4">
         <div className="flex min-w-0 flex-row items-center gap-2">
           <span className="min-w-0 truncate text-base font-bold t-primary">
