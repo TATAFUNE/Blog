@@ -162,6 +162,8 @@ export interface TagDetail extends Tag {
 
 export interface Comment {
   id: number;
+  /** 回复的目标评论 id，顶层评论为空 */
+  parentId?: number | null;
   content: string;
   createdAt: string;
   updatedAt: string;
@@ -184,6 +186,8 @@ export interface Comment {
 
 export interface CreateCommentRequest {
   content: string;
+  /** 回复的目标评论 id（可选） */
+  parentId?: number;
   /** 游客昵称（未登录时必填） */
   guestName?: string;
   /** 游客邮箱（可选） */

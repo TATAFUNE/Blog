@@ -111,6 +111,7 @@ export function createMockDB() {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             feed_id INTEGER NOT NULL,
             user_id INTEGER,
+            parent_id INTEGER,
             content TEXT NOT NULL,
             guest_name TEXT DEFAULT '',
             guest_email TEXT DEFAULT '',
@@ -119,7 +120,8 @@ export function createMockDB() {
             created_at INTEGER DEFAULT (unixepoch()),
             updated_at INTEGER DEFAULT (unixepoch()),
             FOREIGN KEY (feed_id) REFERENCES feeds(id) ON DELETE CASCADE,
-            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY (parent_id) REFERENCES comments(id) ON DELETE CASCADE
         );
 
         -- Hashtags table (note: named "hashtags" not "tags")

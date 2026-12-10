@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import type { AppContext } from "../core/hono-types";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { comments, feeds, users } from "../db/schema";
 import { profileAsync } from "../core/server-timing";
 import { notify } from "../utils/webhook";
@@ -52,6 +52,7 @@ export function CommentService(): Hono {
         const feedId = parseInt(c.req.param('feed'));
         const body = await profileAsync(c, 'comment_create_parse', () => c.req.json());
         const { content, guestName, guestEmail, guestWebsite } = body;
+        const parentId = body.parentId ? Number(body.parentId) : null;
         
         if (!content) {
             return c.text('Content is required', 400);
@@ -60,6 +61,19 @@ export function CommentService(): Hono {
         const exist = await profileAsync(c, 'comment_create_feed', () => db.query.feeds.findFirst({ where: eq(feeds.id, feedId) }));
         if (!exist) {
             return c.text('Feed not found', 400);
+        }
+
+        // 回复：父评论必须存在、属于同一篇文章并且已通过审核
+        if (parentId !== null) {
+            if (!Number.isInteger(parentId)) {
+                return c.text('Invalid parent comment', 400);
+            }
+            const parent = await profileAsync(c, 'comment_create_parent', () => db.query.comments.findFirst({
+                where: and(eq(comments.id, parentId), eq(comments.feedId, feedId), eq(comments.approved, 1)),
+            }));
+            if (!parent) {
+                return c.text('Parent comment not found', 400);
+            }
         }
 
         // 登录用户评论
@@ -72,6 +86,7 @@ export function CommentService(): Hono {
             await db.insert(comments).values({
                 feedId,
                 userId: uid,
+                parentId,
                 content
             });
 
@@ -110,6 +125,7 @@ export function CommentService(): Hono {
         await db.insert(comments).values({
             feedId,
             userId: null,
+            parentId,
             content,
             guestName: guestName.trim(),
             guestEmail: guestEmail?.trim() || "",

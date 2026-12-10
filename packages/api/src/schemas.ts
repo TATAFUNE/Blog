@@ -62,6 +62,7 @@ export const updateProfileSchema = t.Object({
 
 export const commentCreateSchema = t.Object({
   content: t.String(),
+  parentId: t.Number({ optional: true }),
   guestName: t.String({ optional: true }),
   guestEmail: t.String({ optional: true }),
   guestWebsite: t.String({ optional: true }),

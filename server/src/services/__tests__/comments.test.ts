@@ -293,4 +293,89 @@ describe('CommentService', () => {
             expect(res.status).toBe(404);
         });
     });
+
+    describe('POST /:feed - Replies (parentId)', () => {
+        const post = (body: Record<string, unknown>, feed = 1, headers: Record<string, string> = {}) =>
+            app.request(`/${feed}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...headers },
+                body: JSON.stringify(body),
+            }, env);
+
+        it('should let a guest reply to an existing comment', async () => {
+            const res = await post({ content: 'Thanks!', guestName: 'Visitor', parentId: 1 });
+            expect(res.status).toBe(200);
+
+            const row = sqlite.prepare(`SELECT parent_id FROM comments WHERE guest_name = 'Visitor'`).get() as any;
+            expect(row.parent_id).toBe(1);
+        });
+
+        it('should let a logged-in user reply to a guest comment', async () => {
+            await post({ content: 'Hello', guestName: 'Visitor' });
+            const guest = sqlite.prepare(`SELECT id FROM comments WHERE guest_name = 'Visitor'`).get() as any;
+
+            const res = await post({ content: 'Welcome', parentId: guest.id }, 1, { Authorization: 'Bearer mock_token_3' });
+            expect(res.status).toBe(200);
+
+            const reply = sqlite.prepare(`SELECT parent_id, user_id FROM comments WHERE content = 'Welcome'`).get() as any;
+            expect(reply.parent_id).toBe(guest.id);
+            expect(reply.user_id).toBe(3);
+        });
+
+        it('should expose parentId in the public list', async () => {
+            await post({ content: 'A reply', guestName: 'Visitor', parentId: 2 });
+
+            const res = await app.request('/1', { method: 'GET' }, env);
+            const data = await res.json() as any[];
+            expect(data.find((c: any) => c.content === 'A reply').parentId).toBe(2);
+            expect(data.find((c: any) => c.id === 2).parentId).toBeNull();
+        });
+
+        it('should reject a parent that does not exist', async () => {
+            const res = await post({ content: 'Orphan', guestName: 'Visitor', parentId: 999 });
+            expect(res.status).toBe(400);
+            expect(sqlite.prepare(`SELECT * FROM comments WHERE content = 'Orphan'`).all().length).toBe(0);
+        });
+
+        it('should reject a parent that belongs to another feed', async () => {
+            // comment 3 belongs to feed 2
+            const res = await post({ content: 'Cross feed', guestName: 'Visitor', parentId: 3 });
+            expect(res.status).toBe(400);
+        });
+
+        it('should reject a parent that is not approved', async () => {
+            sqlite.exec(`UPDATE comments SET approved = 0 WHERE id = 2`);
+            const res = await post({ content: 'Hidden parent', guestName: 'Visitor', parentId: 2 });
+            expect(res.status).toBe(400);
+        });
+
+        it('should reject a non-numeric parentId', async () => {
+            const res = await post({ content: 'Bad id', guestName: 'Visitor', parentId: 'abc' });
+            expect(res.status).toBe(400);
+        });
+
+        it('should treat a missing parentId as a top-level comment', async () => {
+            const res = await post({ content: 'Top level', guestName: 'Visitor' });
+            expect(res.status).toBe(200);
+            const row = sqlite.prepare(`SELECT parent_id FROM comments WHERE guest_name = 'Visitor'`).get() as any;
+            expect(row.parent_id).toBeNull();
+        });
+
+        it('should delete replies together with their parent', async () => {
+            // Cloudflare D1 enforces foreign keys; make the in-memory test database behave the same.
+            sqlite.exec('PRAGMA foreign_keys = ON');
+            await post({ content: 'Reply', guestName: 'Visitor', parentId: 1 });
+            const reply = sqlite.prepare(`SELECT id FROM comments WHERE content = 'Reply'`).get() as any;
+            await post({ content: 'Reply to reply', guestName: 'Visitor2', parentId: reply.id });
+
+            const res = await app.request('/1', {
+                method: 'DELETE',
+                headers: { 'Authorization': 'Bearer mock_token_3' },
+            }, env);
+            expect(res.status).toBe(200);
+
+            const left = sqlite.prepare(`SELECT content FROM comments WHERE feed_id = 1`).all() as any[];
+            expect(left.map(c => c.content)).toEqual(['Comment 2 on feed 1']);
+        });
+    });
 });

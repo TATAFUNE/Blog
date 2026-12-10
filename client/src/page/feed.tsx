@@ -353,12 +353,20 @@ export function TOCHeader({ TOC }: { TOC: () => JSX.Element }) {
 
 function CommentInput({
   id,
+  parentId,
+  replyToName,
+  onCancel,
   onRefresh,
 }: {
   id: string;
+  parentId?: number;
+  replyToName?: string;
+  onCancel?: () => void;
   onRefresh: () => void;
 }) {
   const { t } = useTranslation();
+  // 页面上可能同时有顶部输入框和某条评论下面的回复框，id 不能重复
+  const inputId = parentId ? `comment-reply-${parentId}` : "comment";
   const [content, setContent] = useState("");
   const [guestName, setGuestName] = useState("");
   const [guestEmail, setGuestEmail] = useState("");
@@ -380,7 +388,7 @@ function CommentInput({
   function submit() {
     if (profile) {
       client.comment
-        .create(parseInt(id), { content })
+        .create(parseInt(id), { content, parentId })
         .then(({ error }) => {
           if (error) {
             setError(errorHumanize(error.value as string));
@@ -400,6 +408,7 @@ function CommentInput({
       client.comment
         .create(parseInt(id), {
           content,
+          parentId,
           guestName: guestName.trim(),
           guestEmail: guestEmail.trim() || undefined,
           guestWebsite: guestWebsite.trim() || undefined,
@@ -424,12 +433,26 @@ function CommentInput({
   }
   return (
     <div className="w-full rounded-2xl bg-w t-primary p-6 items-end flex flex-col">
-      <div className="flex flex-col w-full items-start mb-4">
-        <label htmlFor="comment">{t("comment.title")}</label>
+      <div className="flex flex-row w-full items-center justify-between mb-4">
+        <label htmlFor={inputId}>
+          {replyToName
+            ? t("comment.replying_to", { name: replyToName, defaultValue: "回复 @{{name}}" })
+            : t("comment.title")}
+        </label>
+        {onCancel && (
+          <button
+            type="button"
+            className="text-sm text-gray-400 transition-colors hover:text-theme"
+            onClick={onCancel}
+          >
+            {t("comment.cancel_reply", { defaultValue: "取消回复" })}
+          </button>
+        )}
       </div>
       {profile ? (<>
         <textarea
-          id="comment"
+          id={inputId}
+          autoFocus={!!parentId}
           placeholder={t("comment.placeholder.title")}
           className="bg-w w-full h-24 rounded-lg"
           value={content}
@@ -444,6 +467,7 @@ function CommentInput({
       </>) : guestEnabled ? (<>
         <input
           type="text"
+          autoFocus={!!parentId}
           placeholder={t("comment.guest_name_placeholder")}
           className="bg-w w-full rounded-lg px-3 py-2 mb-2 border border-gray-200 dark:border-gray-700"
           value={guestName}
@@ -464,8 +488,8 @@ function CommentInput({
           onChange={(e) => setGuestWebsite(e.target.value)}
         />
         <textarea
-          id="comment"
-          placeholder={t("comment.placeholder.title")}
+          id={inputId}
+                    placeholder={t("comment.placeholder.title")}
           className="bg-w w-full h-24 rounded-lg"
           value={content}
           onChange={(e) => setContent(e.target.value)}
@@ -494,6 +518,7 @@ function CommentInput({
 
 type Comment = {
   id: number;
+  parentId?: number | null;
   content: string;
   createdAt: Date;
   updatedAt: Date;
@@ -508,12 +533,110 @@ type Comment = {
   guestWebsite?: string;
 };
 
+// 把评论者填的网址规范成 http(s) 地址；没写协议时补 https://，其他协议（如 javascript:）一律不接受
+function toWebsiteURL(raw?: string | null): URL | null {
+  const value = raw?.trim();
+  if (!value) return null;
+  try {
+    const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
+    return url.protocol === "http:" || url.protocol === "https:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+// 评论者网站的图标候选地址，按顺序依次尝试
+function getFaviconCandidates(website?: string | null): string[] {
+  const url = toWebsiteURL(website);
+  if (!url) return [];
+  return [
+    `${url.origin}/favicon.ico`, // 网站自己的图标，不经过第三方
+    `https://icons.duckduckgo.com/ip3/${url.hostname}.ico`, // 备用：DuckDuckGo 图标服务
+  ];
+}
+
+function CommentAvatar({
+  avatar,
+  website,
+  name,
+}: {
+  avatar?: string | null;
+  website?: string | null;
+  name: string;
+}) {
+  const candidates = useMemo(
+    () => (avatar ? [] : getFaviconCandidates(website)),
+    [avatar, website],
+  );
+  const [index, setIndex] = useState(0);
+
+  useEffect(() => {
+    setIndex(0);
+  }, [candidates]);
+
+  // 登录用户有自己的头像，直接用
+  if (avatar) {
+    return <ImageWithFallback src={avatar} alt={name} className="mt-4 h-8 w-8 rounded-full" />;
+  }
+
+  // 还有网站图标没试完：失败就换下一个
+  if (index < candidates.length) {
+    return (
+      <img
+        key={candidates[index]}
+        src={candidates[index]}
+        alt=""
+        referrerPolicy="no-referrer"
+        loading="lazy"
+        onError={() => setIndex((i) => i + 1)}
+        className="mt-4 h-8 w-8 shrink-0 rounded-full bg-white object-cover p-0.5"
+      />
+    );
+  }
+
+  // 没填网站或图标都失败：显示默认头像（client/public/avatar.jpg），再失败就显示占位图标
+  return <ImageWithFallback src="/avatar.jpg" alt={name} className="mt-4 h-8 w-8 rounded-full" />;
+}
+
+// 把平铺的评论整理成「顶层评论 + 它下面的所有回复」
+function groupComments(list: Comment[]) {
+  const byId = new Map(list.map((c) => [c.id, c]));
+  const isRoot = (c: Comment) => !c.parentId || !byId.has(c.parentId); // 父评论不存在的当作顶层
+
+  // 沿着 parentId 一路往上找到顶层评论（加防环保护）
+  const rootIdOf = (c: Comment): number => {
+    let cur = c;
+    const seen = new Set<number>();
+    while (!isRoot(cur) && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      cur = byId.get(cur.parentId!)!;
+    }
+    return cur.id;
+  };
+
+  const roots = list.filter(isRoot); // 接口返回的是新到旧，顶层评论保持这个顺序
+  const repliesByRoot = new Map<number, Comment[]>();
+  for (const c of list) {
+    if (isRoot(c)) continue;
+    const rid = rootIdOf(c);
+    repliesByRoot.set(rid, [...(repliesByRoot.get(rid) ?? []), c]);
+  }
+  // 回复按时间从旧到新，读起来像对话
+  for (const replies of repliesByRoot.values()) {
+    replies.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+  }
+  return { roots, repliesByRoot, byId, rootIdOf };
+}
+
 function Comments({ id }: { id: string }) {
   const config = useContext(ClientConfigContext);
   const [comments, setComments] = useState<Comment[]>([]);
+  const [replyingTo, setReplyingTo] = useState<Comment | null>(null);
   const [error, setError] = useState<string>();
   const ref = useRef("");
   const { t } = useTranslation();
+  const { roots, repliesByRoot, byId, rootIdOf } = useMemo(() => groupComments(comments), [comments]);
+  const nameOf = (c: Comment) => c.user?.username || c.guestName || t("anonymous");
 
   function loadComments() {
     client.comment
@@ -549,15 +672,49 @@ function Comments({ id }: { id: string }) {
               </div>
             </>
           )}
-          {comments.length > 0 && (
+          {roots.length > 0 && (
             <div className="w-full">
-              {comments.map((comment) => (
-                <CommentItem
-                  key={comment.id}
-                  comment={comment}
-                  onRefresh={loadComments}
-                />
-              ))}
+              {roots.map((root) => {
+                const replies = repliesByRoot.get(root.id) ?? [];
+                const replyingHere = !!replyingTo && rootIdOf(replyingTo) === root.id;
+                return (
+                  <div key={root.id}>
+                    <CommentItem comment={root} onRefresh={loadComments} onReply={setReplyingTo} />
+                    {(replies.length > 0 || replyingHere) && (
+                      <div className="ml-6 md:ml-10 border-l-2 border-neutral-200 dark:border-neutral-700 pl-2">
+                        {replies.map((reply) => (
+                          <CommentItem
+                            key={reply.id}
+                            comment={reply}
+                            replyToName={
+                              reply.parentId && reply.parentId !== root.id && byId.has(reply.parentId)
+                                ? nameOf(byId.get(reply.parentId)!)
+                                : undefined
+                            }
+                            onRefresh={loadComments}
+                            onReply={setReplyingTo}
+                          />
+                        ))}
+                        {replyingHere && replyingTo && (
+                          <div className="mt-2">
+                            <CommentInput
+                              key={replyingTo.id}
+                              id={id}
+                              parentId={replyingTo.id}
+                              replyToName={nameOf(replyingTo)}
+                              onCancel={() => setReplyingTo(null)}
+                              onRefresh={() => {
+                                setReplyingTo(null);
+                                loadComments();
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -565,83 +722,16 @@ function Comments({ id }: { id: string }) {
     </>
   );
 }
-// 根据评论者填的网站地址，生成候选 favicon 地址（按顺序依次尝试）
-function getFaviconCandidates(website?: string | null): string[] {
-  const raw = website?.trim();
-  if (!raw) return [];
-  try {
-    // 用户可能没写协议（比如 example.com），补上 https://
-    const url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return [];
-    return [
-      `${url.origin}/favicon.ico`,                                  // 1. 网站自己的 favicon，不经过第三方
-      `https://icons.duckduckgo.com/ip3/${url.hostname}.ico`,       // 2. 备用：DuckDuckGo 图标服务
-    ];
-  } catch {
-    return [];
-  }
-}
 
-function CommentAvatar({
-  avatar,
-  website,
-  name,
-}: {
-  avatar?: string | null;
-  website?: string | null;
-  name: string;
-}) {
-  const candidates = useMemo(
-    () => (avatar ? [] : getFaviconCandidates(website)),
-    [avatar, website],
-  );
-  const [index, setIndex] = useState(0);
-
-  useEffect(() => {
-    setIndex(0);
-  }, [candidates]);
-
-  // 登录用户有自己的头像，直接用
-  if (avatar) {
-    return (
-      <ImageWithFallback
-        src={avatar}
-        alt={name}
-        className="mt-4 h-8 w-8 rounded-full"
-      />
-    );
-  }
-
-  // 还有 favicon 候选没试完：继续尝试，失败就换下一个
-  if (index < candidates.length) {
-    return (
-      <img
-        key={candidates[index]}
-        src={candidates[index]}
-        alt=""
-        referrerPolicy="no-referrer"
-        loading="lazy"
-        onError={() => setIndex((i) => i + 1)}
-        className="mt-4 h-8 w-8 shrink-0 rounded-full bg-white object-cover p-0.5"
-      />
-    );
-  }
-
-  // 没填网站，或者所有 favicon 都失败：显示本地默认头像
-  // 用 ImageWithFallback，万一 /avatar.png 也不存在，也只会显示占位图标，不会破图
-  return (
-    <ImageWithFallback
-      src="/avatar.jpg"
-      alt={name}
-      className="mt-4 h-8 w-8 rounded-full"
-    />
-  );
-}
 function CommentItem({
   comment,
+  replyToName,
+  onReply,
   onRefresh,
 }: {
   comment: Comment;
+  replyToName?: string;
+  onReply?: (comment: Comment) => void;
   onRefresh: () => void;
 }) {
   const { showConfirm, ConfirmUI } = useConfirm();
@@ -649,6 +739,7 @@ function CommentItem({
   const { t } = useTranslation();
   const profile = useContext(ProfileContext);
   const commenterName = comment.user?.username || comment.guestName || t("anonymous");
+  const websiteURL = toWebsiteURL(comment.guestWebsite);
   function deleteComment() {
     showConfirm(
       t("delete.comment.title"),
@@ -669,19 +760,19 @@ function CommentItem({
   }
   return (
     <div className="flex flex-row items-start rounded-xl mt-2">
-        <CommentAvatar
-          avatar={comment.user?.avatar}
-          website={comment.guestWebsite}
-          name={commenterName}
-        />  
+      <CommentAvatar
+        avatar={comment.user?.avatar}
+        website={comment.guestWebsite}
+        name={commenterName}
+      />
       <div className="flex flex-col flex-1 w-0 ml-2 bg-w rounded-xl p-4">
         <div className="flex min-w-0 flex-row items-center gap-2">
           <span className="min-w-0 truncate text-base font-bold t-primary">
             {commenterName}
           </span>
-          {comment.guestWebsite && (
+          {websiteURL && (
             <a
-              href={comment.guestWebsite}
+              href={websiteURL.href}
               target="_blank"
               rel="noopener noreferrer"
               className="shrink-0 text-gray-400 transition-colors hover:text-theme"
@@ -697,8 +788,21 @@ function CommentItem({
             {timeago(comment.createdAt)}
           </span>
         </div>
-        <p className="break-words t-primary [overflow-wrap:anywhere]">{comment.content}</p>
-        <div className="flex flex-row justify-end">
+        <p className="break-words t-primary [overflow-wrap:anywhere]">
+          {replyToName && <span className="text-theme mr-1">@{replyToName}</span>}
+          {comment.content}
+        </p>
+        <div className="flex flex-row items-center justify-end gap-2">
+          {onReply && (
+            <button
+              type="button"
+              onClick={() => onReply(comment)}
+              className="text-sm text-gray-400 transition-colors hover:text-theme"
+            >
+              <i className="ri-reply-line mr-1"></i>
+              {t("comment.reply", { defaultValue: "回复" })}
+            </button>
+          )}
           {(profile?.permission || (comment.user && profile?.id == comment.user.id)) && (
             <Popup
               arrow={false}
