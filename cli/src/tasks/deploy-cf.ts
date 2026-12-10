@@ -22,6 +22,7 @@ const WORKER_SECRET_KEYS = [
   "RIN_GITHUB_CLIENT_SECRET",
   "S3_ACCESS_KEY_ID",
   "S3_SECRET_ACCESS_KEY",
+  "RESEND_API_KEY",
 ] as const;
 
 function isQueueAlreadyPresentError(stderr: string) {
@@ -155,6 +156,7 @@ export async function runCloudflareDeploy(target: "all" | "server" | "client" = 
   const s3Region = renv("S3_REGION", "auto");
   const s3ForcePathStyle = env("S3_FORCE_PATH_STYLE", "false");
   const webhookUrl = env("WEBHOOK_URL", "");
+  const mailFrom = env("MAIL_FROM", "");
   const rssTitle = env("RSS_TITLE", "");
   const rssDescription = env("RSS_DESCRIPTION", "");
   const cacheStorageMode = env("CACHE_STORAGE_MODE", "s3");
@@ -208,6 +210,7 @@ export async function runCloudflareDeploy(target: "all" | "server" | "client" = 
       S3_BUCKET = "${finalS3Bucket}"
       S3_FORCE_PATH_STYLE = "${s3ForcePathStyle}"
       WEBHOOK_URL = "${webhookUrl}"
+      MAIL_FROM = "${mailFrom}"
       RSS_TITLE = "${rssTitle}"
       RSS_DESCRIPTION = "${rssDescription}"
       CACHE_STORAGE_MODE = "${cacheStorageMode}"

@@ -3,6 +3,7 @@ import { CommentService } from '../comments';
 import { Hono } from "hono";
 import type { Variables } from "../../core/hono-types";
 import { setupTestApp, cleanupTestDB } from '../../../tests/fixtures';
+import { unsubscribeSignature } from '../../utils/mail';
 import type { Database } from 'bun:sqlite';
 
 describe('CommentService', () => {
@@ -376,6 +377,145 @@ describe('CommentService', () => {
 
             const left = sqlite.prepare(`SELECT content FROM comments WHERE feed_id = 1`).all() as any[];
             expect(left.map(c => c.content)).toEqual(['Comment 2 on feed 1']);
+        });
+    });
+
+    describe('Reply email notifications', () => {
+        const mailEnv = () => env as unknown as Record<string, string>;
+        let mails: { url: string; init: RequestInit; body: any }[];
+
+        beforeEach(() => {
+            mailEnv().RESEND_API_KEY = 're_test_key';
+            mailEnv().MAIL_FROM = 'Blog <noreply@example.com>';
+            mails = [];
+            globalThis.fetch = (async (url: any, init: any) => {
+                mails.push({ url: String(url), init, body: JSON.parse(init.body) });
+                return new Response('{}', { status: 200 });
+            }) as any;
+        });
+
+        const post = (body: Record<string, unknown>, headers: Record<string, string> = {}) =>
+            app.request('/1', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...headers },
+                body: JSON.stringify(body),
+            }, env);
+        const idOf = (name: string) => (sqlite.prepare(`SELECT id FROM comments WHERE guest_name = ?`).get(name) as any).id as number;
+
+        it('should email the parent guest when someone replies', async () => {
+            await post({ content: 'My first comment', guestName: 'Alice', guestEmail: 'alice@example.com' });
+            const res = await post({ content: 'Welcome <b>Alice</b>', parentId: idOf('Alice') }, { Authorization: 'Bearer mock_token_3' });
+            expect(res.status).toBe(200);
+
+            expect(mails.length).toBe(1);
+            const mail = mails[0];
+            expect(mail.url).toBe('https://api.resend.com/emails');
+            expect((mail.init.headers as Record<string, string>).Authorization).toBe('Bearer re_test_key');
+            expect(mail.body.from).toBe('Blog <noreply@example.com>');
+            expect(mail.body.to).toEqual(['alice@example.com']);
+            expect(mail.body.subject).toContain('Feed 1');
+            expect(mail.body.text).toContain('My first comment');
+            expect(mail.body.text).toContain('/feed/1');
+            // 回复内容必须转义，不能原样塞进 HTML
+            expect(mail.body.html).toContain('Welcome &lt;b&gt;Alice&lt;/b&gt;');
+            expect(mail.body.html).not.toContain('<b>Alice</b>');
+            expect(mail.body.headers['List-Unsubscribe']).toMatch(/^<http.*\/api\/comment\/unsubscribe\?email=alice%40example\.com&sig=[0-9a-f]{64}>$/);
+            expect(mail.body.headers['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click');
+        });
+
+        it('should notify a guest who replies to another guest', async () => {
+            await post({ content: 'Question', guestName: 'Alice', guestEmail: 'alice@example.com' });
+            await post({ content: 'Answer', guestName: 'Bob', guestEmail: 'bob@example.com', parentId: idOf('Alice') });
+            expect(mails.map(m => m.body.to[0])).toEqual(['alice@example.com']);
+        });
+
+        it('should not email when the parent left no email', async () => {
+            await post({ content: 'No email', guestName: 'Carol' });
+            await post({ content: 'Reply', parentId: idOf('Carol') }, { Authorization: 'Bearer mock_token_3' });
+            expect(mails.length).toBe(0);
+        });
+
+        it('should not email top-level comments', async () => {
+            await post({ content: 'Top level', guestName: 'Alice', guestEmail: 'alice@example.com' });
+            expect(mails.length).toBe(0);
+        });
+
+        it('should not email people who reply to themselves', async () => {
+            await post({ content: 'First', guestName: 'Alice', guestEmail: 'alice@example.com' });
+            await post({ content: 'Follow-up', guestName: 'Alice', guestEmail: 'ALICE@example.com', parentId: idOf('Alice') });
+            expect(mails.length).toBe(0);
+        });
+
+        it('should skip sending when mail is not configured', async () => {
+            delete mailEnv().RESEND_API_KEY;
+            await post({ content: 'First', guestName: 'Alice', guestEmail: 'alice@example.com' });
+            const res = await post({ content: 'Reply', parentId: idOf('Alice') }, { Authorization: 'Bearer mock_token_3' });
+            expect(res.status).toBe(200);
+            expect(mails.length).toBe(0);
+        });
+
+        it('should ignore a stored email that is not a valid address', async () => {
+            await post({ content: 'First', guestName: 'Alice', guestEmail: 'not-an-email' });
+            await post({ content: 'Reply', parentId: idOf('Alice') }, { Authorization: 'Bearer mock_token_3' });
+            expect(mails.length).toBe(0);
+        });
+
+        it('should still save the reply when the mail provider fails', async () => {
+            globalThis.fetch = (async () => new Response('boom', { status: 500 })) as any;
+            await post({ content: 'First', guestName: 'Alice', guestEmail: 'alice@example.com' });
+            const res = await post({ content: 'Reply survives', parentId: idOf('Alice') }, { Authorization: 'Bearer mock_token_3' });
+            expect(res.status).toBe(200);
+            expect(sqlite.prepare(`SELECT * FROM comments WHERE content = 'Reply survives'`).all().length).toBe(1);
+        });
+
+        it('should cap reminders per address per hour', async () => {
+            await post({ content: 'First', guestName: 'Alice', guestEmail: 'alice@example.com' });
+            const parent = idOf('Alice');
+            for (let i = 0; i < 8; i++) {
+                await post({ content: `Spam ${i}`, guestName: `Spammer${i}`, parentId: parent });
+            }
+            expect(mails.length).toBe(5);
+        });
+
+        describe('unsubscribe', () => {
+            const url = (email: string, sig: string) => `/unsubscribe?email=${encodeURIComponent(email)}&sig=${sig}`;
+
+            it('should show a confirmation page on GET without unsubscribing', async () => {
+                await post({ content: 'First', guestName: 'Alice', guestEmail: 'alice@example.com' });
+                const sig = await unsubscribeSignature('test-jwt-secret', 'alice@example.com');
+                const res = await app.request(url('alice@example.com', sig), { method: 'GET' }, env);
+                expect(res.status).toBe(200);
+                expect(await res.text()).toContain('确认退订');
+                expect((sqlite.prepare(`SELECT guest_email FROM comments WHERE guest_name = 'Alice'`).get() as any).guest_email).toBe('alice@example.com');
+            });
+
+            it('should clear the address from every comment on POST', async () => {
+                await post({ content: 'First', guestName: 'Alice', guestEmail: 'alice@example.com' });
+                await post({ content: 'Second', guestName: 'Alice2', guestEmail: 'Alice@Example.com' });
+                await post({ content: 'Other', guestName: 'Bob', guestEmail: 'bob@example.com' });
+                const sig = await unsubscribeSignature('test-jwt-secret', 'alice@example.com');
+                const res = await app.request(url('alice@example.com', sig), { method: 'POST' }, env);
+                expect(res.status).toBe(200);
+                const emails = (sqlite.prepare(`SELECT guest_name, guest_email FROM comments WHERE guest_name IN ('Alice','Alice2','Bob') ORDER BY id`).all() as any[]).map(r => r.guest_email);
+                expect(emails).toEqual(['', '', 'bob@example.com']);
+
+                // 退订之后再有人回复，不会再发邮件
+                await post({ content: 'Late reply', parentId: idOf('Alice') }, { Authorization: 'Bearer mock_token_3' });
+                expect(mails.length).toBe(0);
+            });
+
+            it('should reject a forged signature', async () => {
+                await post({ content: 'First', guestName: 'Alice', guestEmail: 'alice@example.com' });
+                const forged = await unsubscribeSignature('another-secret', 'alice@example.com');
+                for (const method of ['GET', 'POST']) {
+                    const res = await app.request(url('alice@example.com', forged), { method }, env);
+                    expect(res.status).toBe(403);
+                }
+                // 用别的邮箱的合法签名也不能退订这个邮箱
+                const bobSig = await unsubscribeSignature('test-jwt-secret', 'bob@example.com');
+                expect((await app.request(url('alice@example.com', bobSig), { method: 'POST' }, env)).status).toBe(403);
+                expect((sqlite.prepare(`SELECT guest_email FROM comments WHERE guest_name = 'Alice'`).get() as any).guest_email).toBe('alice@example.com');
+            });
         });
     });
 });

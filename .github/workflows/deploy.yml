@@ -214,6 +214,8 @@ jobs:
           ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
           JWT_SECRET: ${{ secrets.JWT_SECRET || '' }}
           WEBHOOK_URL: ${{ vars.WEBHOOK_URL || '' }}
+          MAIL_FROM: ${{ vars.MAIL_FROM || '' }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY || '' }}
           RSS_TITLE: ${{ vars.RSS_TITLE || '' }}
           RSS_DESCRIPTION: ${{ vars.RSS_DESCRIPTION || '' }}
           FRONTEND_URL: ${{ vars.FRONTEND_URL || '' }}

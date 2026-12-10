@@ -102,7 +102,7 @@
     "title": "留言",
     "guest_name_required": "暱稱不能為空",
     "guest_name_placeholder": "暱稱（必填）",
-    "guest_email_placeholder": "郵箱（可選）",
+    "guest_email_placeholder": "郵箱（可選，有人回覆時會郵件提醒你）",
     "guest_website_placeholder": "網站（可選）"
   },
   "comparison": "比較",

@@ -47,6 +47,7 @@ Rin 部署需要配置两类环境变量：**Variables（明文变量）**和**S
 |--------|------|------|--------|--------|
 | `CACHE_STORAGE_MODE` | 否 | 缓存模式：s3/database | s3 | **database** |
 | `WEBHOOK_URL` | 否 | 评论通知 Webhook | - | - |
+| `MAIL_FROM` | 否 | 评论回复邮件提醒的发件人，如 `我的博客 <noreply@example.com>`（需与 `RESEND_API_KEY` 同时设置） | - | - |
 | `RSS_TITLE` | 否 | RSS 标题 | - | - |
 | `RSS_DESCRIPTION` | 否 | RSS 描述 | - | - |
 
@@ -80,6 +81,7 @@ Rin 部署需要配置两类环境变量：**Variables（明文变量）**和**S
 |--------|------|----------|
 | `S3_ACCESS_KEY_ID` | S3 访问密钥 ID | R2 API Token ID |
 | `S3_SECRET_ACCESS_KEY` | S3 访问密钥 | R2 API Token |
+| `RESEND_API_KEY` | 评论回复邮件提醒用的 Resend API 密钥（可选，需与 `MAIL_FROM` 同时设置） | Resend 控制台 → API Keys |
 
 ### Cloudflare 部署凭证
 
